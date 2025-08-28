@@ -1,0 +1,416 @@
+import React, { useEffect, useMemo, useState } from "react";
+
+// ✅ Casa em Ordem – App de Checklist Semanal
+// Recursos:
+// - Tarefas por dia da semana + "Livre" (sem dia)
+// - Marcar/Desmarcar (com progresso)
+// - Criar/editar/excluir tarefas
+// - Duplicar tarefa para outros dias
+// - Filtro por cômodo e busca
+// - Reordenação simples (mover para cima/baixo)
+// - Persistência em localStorage
+// - Exportar/Importar (JSON)
+// - "Virar a semana": zera apenas os checks, mantém a lista
+
+const DIAS = [
+  { key: 0, label: "Dom" },
+  { key: 1, label: "Seg" },
+  { key: 2, label: "Ter" },
+  { key: 3, label: "Qua" },
+  { key: 4, label: "Qui" },
+  { key: 5, label: "Sex" },
+  { key: 6, label: "Sáb" },
+  { key: 7, label: "Livre" }, // Sem dia específico
+];
+
+const STORAGE_KEY = "casa_em_ordem_v1";
+
+function uid() {
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+export default function App() {
+  const [tasks, setTasks] = useState([]); // {id, title, room, notes, dayKey, done, order}
+  const [activeDay, setActiveDay] = useState(1); // Começa em Seg
+  const [query, setQuery] = useState("");
+  const [roomFilter, setRoomFilter] = useState("todos");
+  const [showForm, setShowForm] = useState(false);
+  const [editingTask, setEditingTask] = useState(null);
+
+  // Carregar do localStorage
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const data = JSON.parse(raw);
+        if (Array.isArray(data)) setTasks(data);
+      }
+    } catch (e) {
+      console.error("Falha ao carregar dados", e);
+    }
+  }, []);
+
+  // Salvar no localStorage
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(tasks));
+  }, [tasks]);
+
+  const rooms = useMemo(() => {
+    const set = new Set(tasks.map(t => (t.room || "").trim()).filter(Boolean));
+    return ["todos", ...Array.from(set)];
+  }, [tasks]);
+
+  const dayTasks = useMemo(() => {
+    let list = tasks.filter(t => t.dayKey === activeDay);
+    if (roomFilter !== "todos") list = list.filter(t => (t.room || "").toLowerCase() === roomFilter.toLowerCase());
+    if (query.trim()) {
+      const q = query.toLowerCase();
+      list = list.filter(
+        t => t.title.toLowerCase().includes(q) || (t.notes || "").toLowerCase().includes(q)
+      );
+    }
+    return list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  }, [tasks, activeDay, roomFilter, query]);
+
+  const progress = useMemo(() => {
+    const total = dayTasks.length;
+    const done = dayTasks.filter(t => t.done).length;
+    return { total, done, pct: total === 0 ? 0 : Math.round((done / total) * 100) };
+  }, [dayTasks]);
+
+  function addOrUpdateTask(data) {
+    if (editingTask) {
+      setTasks(prev => prev.map(t => (t.id === editingTask.id ? { ...t, ...data } : t)));
+      setEditingTask(null);
+    } else {
+      const order = tasks.filter(t => t.dayKey === data.dayKey).length;
+      setTasks(prev => [...prev, { id: uid(), done: false, order, ...data }]);
+    }
+    setShowForm(false);
+  }
+
+  function toggleTask(id) {
+    setTasks(prev => prev.map(t => (t.id === id ? { ...t, done: !t.done } : t)));
+  }
+
+  function deleteTask(id) {
+    setTasks(prev => prev.filter(t => t.id !== id));
+  }
+
+  function startEdit(task) {
+    setEditingTask(task);
+    setShowForm(true);
+  }
+
+  function moveTask(id, dir) {
+    // dir: -1 (cima), +1 (baixo)
+    setTasks(prev => {
+      const draft = [...prev];
+      const idx = draft.findIndex(t => t.id === id);
+      if (idx === -1) return prev;
+      const task = draft[idx];
+      const sameDay = draft.filter(t => t.dayKey === task.dayKey).sort((a,b)=>(a.order??0)-(b.order??0));
+      const pos = sameDay.findIndex(t => t.id === id);
+      const targetPos = pos + dir;
+      if (targetPos < 0 || targetPos >= sameDay.length) return prev;
+      // swap orders
+      const a = sameDay[pos];
+      const b = sameDay[targetPos];
+      const oa = a.order ?? pos;
+      const ob = b.order ?? targetPos;
+      a.order = ob; b.order = oa;
+      return draft.map(t => t.id === a.id ? a : t.id === b.id ? b : t);
+    });
+  }
+
+  function duplicateToDay(task, toDay) {
+    const base = { ...task };
+    delete base.id;
+    base.dayKey = toDay;
+    base.done = false;
+    base.order = tasks.filter(t => t.dayKey === toDay).length;
+    setTasks(prev => [...prev, { id: uid(), ...base }]);
+  }
+
+  function clearChecksThisDay(dayKey) {
+    setTasks(prev => prev.map(t => (t.dayKey === dayKey ? { ...t, done: false } : t)));
+  }
+
+  function clearAllChecks() {
+    setTasks(prev => prev.map(t => ({ ...t, done: false })));
+  }
+
+  function exportJSON() {
+    const blob = new Blob([JSON.stringify(tasks, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "casa_em_ordem_lista.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function importJSON(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        if (Array.isArray(data)) setTasks(data);
+        e.target.value = "";
+      } catch (err) {
+        alert("Arquivo inválido");
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 p-4 md:p-8">
+      <div className="max-w-5xl mx-auto">
+        <header className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div>
+            <h1 className="text-2xl md:text-3xl font-bold">🏠 Casa em Ordem</h1>
+            <p className="text-sm text-slate-600">Organize suas tarefas por dia da semana e dê check com prazer.</p>
+          </div>
+          <div className="flex gap-2 items-center flex-wrap">
+            <button
+              onClick={() => {
+                setShowForm(true);
+                setEditingTask(null);
+              }}
+              className="px-4 py-2 rounded-2xl bg-slate-900 text-white shadow hover:opacity-90"
+            >
+              + Nova tarefa
+            </button>
+            <button onClick={exportJSON} className="px-3 py-2 rounded-2xl bg-white border shadow-sm hover:bg-slate-100">Exportar</button>
+            <label className="px-3 py-2 rounded-2xl bg-white border shadow-sm hover:bg-slate-100 cursor-pointer">
+              Importar
+              <input type="file" accept="application/json" className="hidden" onChange={importJSON} />
+            </label>
+            <button onClick={clearAllChecks} className="px-3 py-2 rounded-2xl bg-white border shadow-sm hover:bg-slate-100">Virar a semana</button>
+          </div>
+        </header>
+
+        {/* Abas de dias */}
+        <div className="mt-6 grid grid-cols-4 sm:grid-cols-8 gap-2">
+          {DIAS.map(d => (
+            <button
+              key={d.key}
+              onClick={() => setActiveDay(d.key)}
+              className={`px-3 py-2 rounded-2xl border shadow-sm text-sm ${
+                activeDay === d.key ? "bg-slate-900 text-white" : "bg-white hover:bg-slate-100"
+              }`}
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Filtros */}
+        <div className="mt-4 flex flex-col md:flex-row gap-3 md:items-center">
+          <input
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="Buscar por título ou nota..."
+            className="w-full md:w-1/2 px-3 py-2 rounded-2xl border bg-white shadow-sm"
+          />
+          <select
+            value={roomFilter}
+            onChange={e => setRoomFilter(e.target.value)}
+            className="px-3 py-2 rounded-2xl border bg-white shadow-sm w-full md:w-auto"
+          >
+            {rooms.map(r => (
+              <option key={r} value={r}>{r === "todos" ? "Todos os cômodos" : r}</option>
+            ))}
+          </select>
+          <div className="text-sm text-slate-600">{progress.done}/{progress.total} concluídas — {progress.pct}%</div>
+          <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden">
+            <div className="h-full bg-slate-900" style={{ width: `${progress.pct}%` }} />
+          </div>
+          <button onClick={() => clearChecksThisDay(activeDay)} className="px-3 py-2 rounded-2xl bg-white border shadow-sm hover:bg-slate-100">Zerar checks do dia</button>
+        </div>
+
+        {/* Lista de tarefas do dia */}
+        <div className="mt-4 grid gap-3">
+          {dayTasks.length === 0 && (
+            <div className="p-6 bg-white border rounded-2xl text-slate-500 text-sm shadow-sm">
+              Nenhuma tarefa aqui ainda. Clique em <span className="font-semibold">+ Nova tarefa</span> para começar.
+            </div>
+          )}
+          {dayTasks.map(t => (
+            <div key={t.id} className="bg-white border rounded-2xl p-3 shadow-sm flex gap-3 items-start">
+              <input
+                type="checkbox"
+                checked={t.done}
+                onChange={() => toggleTask(t.id)}
+                className="mt-1 h-5 w-5"
+              />
+              <div className="flex-1">
+                <div className="flex items-center gap-2">
+                  <div className={`font-medium ${t.done ? "line-through text-slate-400" : ""}`}>{t.title}</div>
+                  {t.room && <span className="text-xs px-2 py-0.5 rounded-full bg-slate-100 border">{t.room}</span>}
+                </div>
+                {t.notes && <div className={`text-sm ${t.done ? "line-through text-slate-400" : "text-slate-600"}`}>{t.notes}</div>}
+              </div>
+              <div className="flex gap-1">
+                <button onClick={() => moveTask(t.id, -1)} className="px-2 py-1 text-sm rounded-xl border bg-white hover:bg-slate-100">↑</button>
+                <button onClick={() => moveTask(t.id, +1)} className="px-2 py-1 text-sm rounded-xl border bg-white hover:bg-slate-100">↓</button>
+                <MenuDuplicate task={t} onDuplicate={toDay => duplicateToDay(t, toDay)} />
+                <button onClick={() => startEdit(t)} className="px-2 py-1 text-sm rounded-xl border bg-white hover:bg-slate-100">Editar</button>
+                <button onClick={() => deleteTask(t.id)} className="px-2 py-1 text-sm rounded-xl border bg-white hover:bg-slate-100">Excluir</button>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Formulário */}
+        {showForm && (
+          <TaskForm
+            onCancel={() => { setShowForm(false); setEditingTask(null); }}
+            onSave={addOrUpdateTask}
+            initial={editingTask || { title: "", room: "", notes: "", dayKey: activeDay }}
+          />
+        )}
+
+        {/* Sugestões rápidas (templates) */}
+        <QuickTemplates onPick={(tpl) => {
+          setShowForm(true);
+          setEditingTask(null);
+          setTimeout(() => {
+            const el = document.getElementById("task-title-input");
+            if (el) el.value = tpl.title; // apenas para UX; valor real é controlado no component
+          }, 50);
+        }} />
+
+        <footer className="mt-12 text-center text-xs text-slate-500">
+          Feito para você dar check com gosto ✨
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+function TaskForm({ onCancel, onSave, initial }) {
+  const [title, setTitle] = useState(initial.title || "");
+  const [room, setRoom] = useState(initial.room || "");
+  const [notes, setNotes] = useState(initial.notes || "");
+  const [dayKey, setDayKey] = useState(initial.dayKey ?? 1);
+
+  function handleSubmit(e) {
+    e.preventDefault();
+    if (!title.trim()) return;
+    onSave({ title: title.trim(), room: room.trim(), notes: notes.trim(), dayKey });
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black/30 backdrop-blur-sm flex items-end md:items-center justify-center p-4 z-50">
+      <form onSubmit={handleSubmit} className="w-full max-w-xl bg-white rounded-2xl p-4 shadow-xl border">
+        <h2 className="text-lg font-semibold mb-2">{initial?.id ? "Editar tarefa" : "Nova tarefa"}</h2>
+        <div className="grid gap-3">
+          <div className="grid gap-1">
+            <label className="text-sm text-slate-600">Título *</label>
+            <input
+              id="task-title-input"
+              value={title}
+              onChange={e => setTitle(e.target.value)}
+              placeholder="Ex.: Passar pano na sala"
+              className="px-3 py-2 rounded-2xl border bg-white shadow-sm"
+              autoFocus
+            />
+          </div>
+          <div className="grid gap-1">
+            <label className="text-sm text-slate-600">Cômodo (opcional)</label>
+            <input
+              value={room}
+              onChange={e => setRoom(e.target.value)}
+              placeholder="Sala, cozinha, banheiro..."
+              className="px-3 py-2 rounded-2xl border bg-white shadow-sm"
+            />
+          </div>
+          <div className="grid gap-1">
+            <label className="text-sm text-slate-600">Notas (opcional)</label>
+            <textarea
+              value={notes}
+              onChange={e => setNotes(e.target.value)}
+              placeholder="Detalhes, produtos a usar, ordem..."
+              className="px-3 py-2 rounded-2xl border bg-white shadow-sm min-h-[80px]"
+            />
+          </div>
+          <div className="grid gap-1">
+            <label className="text-sm text-slate-600">Dia da semana</label>
+            <div className="flex flex-wrap gap-2">
+              {DIAS.map(d => (
+                <button
+                  type="button"
+                  key={d.key}
+                  onClick={() => setDayKey(d.key)}
+                  className={`px-3 py-2 rounded-2xl border text-sm ${dayKey===d.key?"bg-slate-900 text-white":"bg-white hover:bg-slate-100"}`}
+                >
+                  {d.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button type="button" onClick={onCancel} className="px-4 py-2 rounded-2xl border bg-white hover:bg-slate-100">Cancelar</button>
+          <button type="submit" className="px-4 py-2 rounded-2xl bg-slate-900 text-white shadow hover:opacity-90">Salvar</button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function MenuDuplicate({ task, onDuplicate }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="relative">
+      <button onClick={() => setOpen(v => !v)} className="px-2 py-1 text-sm rounded-xl border bg-white hover:bg-slate-100">
+        Duplicar
+      </button>
+      {open && (
+        <div className="absolute right-0 mt-2 bg-white border rounded-2xl shadow-lg overflow-hidden z-10">
+          {DIAS.map(d => (
+            <button
+              key={d.key}
+              onClick={() => { onDuplicate(d.key); setOpen(false); }}
+              className="block w-full text-left px-4 py-2 text-sm hover:bg-slate-100"
+            >
+              {d.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function QuickTemplates({ onPick }) {
+  const templates = [
+    { title: "Arrumar camas", dayKey: 1, room: "Quartos" },
+    { title: "Varrer sala", dayKey: 1, room: "Sala" },
+    { title: "Limpar banheiro", dayKey: 2, room: "Banheiro" },
+    { title: "Lavar louça", dayKey: 7, room: "Cozinha" },
+    { title: "Tirar lixo", dayKey: 7, room: "Geral" },
+    { title: "Passar pano na cozinha", dayKey: 3, room: "Cozinha" },
+    { title: "Trocar roupas de cama", dayKey: 5, room: "Quartos" },
+  ];
+  return (
+    <div className="mt-10">
+      <h3 className="text-sm font-semibold text-slate-700 mb-2">Sugestões rápidas</h3>
+      <div className="flex gap-2 flex-wrap">
+        {templates.map((t, i) => (
+          <button
+            key={i}
+            onClick={() => onPick(t)}
+            className="px-3 py-2 rounded-2xl bg-white border shadow-sm hover:bg-slate-100 text-sm"
+          >
+            {t.title}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
